@@ -1,0 +1,8 @@
+{
+  "_comment": "FIXTURE synonyms, keyed by InChIKey. Used only to exercise query building. Keys not present here simply contribute no synonyms.",
+  "LFQSCWFLJHTTHZ-UHFFFAOYSA-N": ["ethanol", "ethyl alcohol"],
+  "UHOVQNZJYSORNB-UHFFFAOYSA-N": ["benzene"],
+  "ISWSIDIOOBJBQZ-UHFFFAOYSA-N": ["phenol", "hydroxybenzene"],
+  "YXFVVABEGXRONW-UHFFFAOYSA-N": ["toluene", "methylbenzene"],
+  "IJDNQMDRQITEOD-UHFFFAOYSA-N": ["chlorobenzene"]
+}
