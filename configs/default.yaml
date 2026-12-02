@@ -1,0 +1,208 @@
+# molgate default configuration.
+#
+# IMPORTANT: every numeric value below is a DOCUMENTED PLACEHOLDER, not a result.
+# Hyperparameters, s_min, m, q_hi, q_lo and top_k must be tuned on the validation
+# split before any real Tox21 run. None of these values has been tuned.
+
+run:
+  # run_id is auto-generated as <stage>-<timestamp> when left null.
+  run_id: null
+  output_root: outputs/runs
+  seed: 20240101
+  # Seeds used by `evaluate` for multi-seed aggregation. These vary MODEL
+  # INITIALISATION ONLY; the scaffold split is deterministic and identical
+  # across them (see docs/DEVIATIONS.md, D-02).
+  eval_seeds: [20240101, 20240102, 20240103]
+
+data:
+  # Where to put the MoleculeNet Tox21 CSV yourself. Not committed (hard rule 7).
+  raw_csv: data/raw/tox21.csv
+  processed_dir: data/processed
+  # Dataset version string recorded in metrics.json. Set this yourself when you
+  # download the CSV so runs are traceable.
+  dataset_version: "unset"
+  # Column names in the MoleculeNet Tox21 CSV.
+  smiles_column: smiles
+  id_column: mol_id
+  # The 12 Tox21 assay columns, in MoleculeNet order.
+  endpoint_columns:
+    - NR-AR
+    - NR-AR-LBD
+    - NR-AhR
+    - NR-Aromatase
+    - NR-ER
+    - NR-ER-LBD
+    - NR-PPAR-gamma
+    - SR-ARE
+    - SR-ATAD5
+    - SR-HSE
+    - SR-MMP
+    - SR-p53
+  # Single endpoint for the MVP. Multitask path is kept open: set `endpoints`
+  # to a list to train on several (not exercised yet, see DEVIATIONS D-07).
+  endpoint: NR-AhR
+  endpoints: null
+
+standardize:
+  # Exactly what standardization does, in order. See docs/paper.tex IV.A.
+  sanitize: true
+  keep_largest_fragment: true
+  remove_stereo: false
+  canonical_smiles: true
+  compute_inchikey: true
+  # Duplicate molecules are grouped by InChIKey BEFORE splitting.
+  duplicate_key: inchikey
+  # How to resolve conflicting labels within an InChIKey group.
+  #   majority  -> majority vote, ties become missing
+  #   drop      -> conflicting groups become missing
+  duplicate_label_policy: majority
+
+split:
+  method: scaffold          # scaffold | random
+  fractions: [0.8, 0.1, 0.1]
+  seed: 20240101
+  # Bemis-Murcko scaffolds, largest-group-first deterministic assignment.
+  include_chirality_in_scaffold: false
+  assignments_file: data/processed/split.csv
+
+fingerprints:
+  # Baseline fingerprint (Morgan / ECFP4).
+  baseline:
+    kind: ecfp
+    radius: 2
+    n_bits: 2048
+    use_features: false
+  # Candidate set for the structural-retrieval fingerprint. The choice is made
+  # on VALIDATION ONLY by neighbor-label AUROC (hard rule 2).
+  retrieval_candidates: [ecfp4, fcfp4, atompair, maccs]
+
+class_weights:
+  # Computed on TRAIN ONLY (hard rule 2).
+  use_pos_weight: true
+
+baselines:
+  random_forest:
+    n_estimators: 300
+    max_depth: null
+    min_samples_leaf: 1
+    class_weight: balanced
+    n_jobs: -1
+  xgboost:
+    n_estimators: 300
+    max_depth: 6
+    learning_rate: 0.1
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+    n_jobs: -1
+
+gnn:
+  backbone: gin             # gcn | gin | gat
+  hidden_dim: 128
+  num_layers: 3
+  dropout: 0.3
+  readout: mean             # mean | sum | max
+  gat_heads: 4
+  batch_size: 64
+  lr: 0.001
+  weight_decay: 0.0
+  max_epochs: 100
+  # Early stopping on VALIDATION ROC-AUC (never test).
+  early_stopping_patience: 15
+  checkpoint_dir: outputs/checkpoints
+
+uncertainty:
+  # Explicit choice: mc_dropout | ensemble
+  method: mc_dropout
+  mc_dropout:
+    passes: 30
+  ensemble:
+    members: 5
+
+calibration:
+  method: temperature       # temperature | none
+  # Fitted on VALIDATION ONLY. The fitted value is written to the run record.
+  max_iter: 200
+  lr: 0.01
+
+reliability:
+  # Candidates: r1 = calibrated max-probability, r2 = 1 - binary entropy,
+  # r3 = 1 - normalised mutual information (needs mc_dropout or ensemble).
+  # Selected by LOWEST area under the risk-coverage curve on VALIDATION ONLY.
+  # NOTE: for single-task binary classification r1 and r2 are monotone
+  # transforms of each other and therefore rank identically. See DEVIATIONS D-01.
+  candidates: [r1, r2, r3]
+  selection: aurc_validation
+  tie_break_order: [r1, r2, r3]
+
+gate:
+  # Threshold selection mode (validation only):
+  #   budget      -> tau = (1 - rho_target) quantile of validation reliability
+  #   risk_target -> smallest tau whose Clopper-Pearson UPPER bound on
+  #                  validation fast-path error is <= alpha
+  mode: budget
+  rho_target: 0.3           # placeholder retrieval budget (30% of molecules)
+  alpha: 0.1                # placeholder fast-path risk target
+  confidence_level: 0.95    # for the Clopper-Pearson bound
+  # If risk_target is infeasible (no tau meets alpha) the run records
+  # `tau: unavailable` with a reason and falls back to this mode.
+  infeasible_fallback: budget
+  # Random-routing reference policy.
+  random_policy_repeats: 20
+
+retrieval:
+  structural:
+    enabled: true
+    top_k: 5                # placeholder
+    s_min: 0.4              # placeholder minimum Tanimoto similarity
+    m: 3                    # placeholder minimum number of qualifying neighbors
+    q_hi: 0.75              # placeholder agreement fraction for SUPPORTS
+    q_lo: 0.25              # placeholder agreement fraction for CONFLICTS
+    # Index is built from TRAIN molecules only; the query's own InChIKey is
+    # always excluded (hard rule 2).
+    index_split: train
+  literature:
+    enabled: true
+    corpus_path: data/literature/corpus.jsonl
+    synonyms_path: data/literature/synonyms.json
+    retriever: bm25         # bm25 | tfidf
+    top_k: 3
+    # Below this score the channel returns "no suitable source found".
+    min_score: 1.0          # placeholder, scale depends on retriever
+    # Assay description used to build the query. Never query by raw SMILES alone.
+    assay_descriptions:
+      NR-AhR: "aryl hydrocarbon receptor AhR activation nuclear receptor signalling assay"
+      NR-AR: "androgen receptor AR agonist nuclear receptor assay"
+      NR-AR-LBD: "androgen receptor ligand binding domain assay"
+      NR-Aromatase: "aromatase CYP19A1 inhibition assay"
+      NR-ER: "estrogen receptor ER agonist assay"
+      NR-ER-LBD: "estrogen receptor ligand binding domain assay"
+      NR-PPAR-gamma: "peroxisome proliferator activated receptor gamma assay"
+      SR-ARE: "antioxidant response element ARE Nrf2 stress response assay"
+      SR-ATAD5: "ATAD5 genotoxicity stress response assay"
+      SR-HSE: "heat shock response element HSE stress response assay"
+      SR-MMP: "mitochondrial membrane potential disruption assay"
+      SR-p53: "p53 tumour suppressor stress response assay"
+    task_keywords: ["in vitro", "assay", "activity", "toxicity screening"]
+
+explain:
+  # Optional language-model summary. Default provider needs no key and no model.
+  provider: template        # template | api
+  api:
+    # The key is read from this ENVIRONMENT VARIABLE only. Never put a key here.
+    api_key_env: MOLGATE_API_KEY
+    model: "claude-sonnet-5-5"
+    max_tokens: 600
+    timeout_seconds: 30
+
+eval:
+  ece_bins: 15              # documented bin count
+  bootstrap:
+    resamples: 1000
+    seed: 20240101
+    confidence_level: 0.95
+  risk_coverage_points: 50
+  audit:
+    sample_size: 60
+    stratify_by: [route, evidence_flag]
+    seed: 20240101

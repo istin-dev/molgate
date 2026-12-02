@@ -1,0 +1,33 @@
+# Data and run outputs are never committed (CLAUDE.md hard rule 7).
+data/
+outputs/
+*.pt
+*.pth
+*.ckpt
+*.joblib
+*.pkl
+*.json.gz
+
+# Secrets (hard rule 6: keys come from the environment only)
+.env
+.env.local
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

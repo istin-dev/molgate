@@ -1,0 +1,167 @@
+# FIXTURE configuration for smoke tests.
+#
+# Every run made with this file is tagged `data_source: fixture` in
+# metrics.json, and every report prints "FIXTURE, not Tox21 results".
+# NOTHING produced with this config is a result. The paper-table script
+# refuses runs tagged fixture.
+#
+# It differs from configs/default.yaml only in the data paths and in making the
+# model small enough to train in seconds.
+
+run:
+  run_id: null
+  output_root: outputs/runs
+  seed: 20240101
+  eval_seeds: [20240101, 20240102, 20240103]
+
+data:
+  data_source: fixture        # explicit, so the tag can never be inferred wrongly
+  raw_csv: tests/fixtures/tox21_fixture.csv
+  processed_dir: outputs/fixture_processed
+  dataset_version: "fixture-v1 (synthetic, not Tox21)"
+  smiles_column: smiles
+  id_column: mol_id
+  endpoint_columns:
+    - NR-AR
+    - NR-AR-LBD
+    - NR-AhR
+    - NR-Aromatase
+    - NR-ER
+    - NR-ER-LBD
+    - NR-PPAR-gamma
+    - SR-ARE
+    - SR-ATAD5
+    - SR-HSE
+    - SR-MMP
+    - SR-p53
+  endpoint: NR-AhR
+  endpoints: null
+
+standardize:
+  sanitize: true
+  keep_largest_fragment: true
+  remove_stereo: false
+  canonical_smiles: true
+  compute_inchikey: true
+  duplicate_key: inchikey
+  duplicate_label_policy: majority
+
+split:
+  # A random split is used for the FIXTURE smoke run only, because 35 synthetic
+  # molecules form a handful of scaffold groups and a scaffold split leaves the
+  # validation split one-class, which blocks the calibration and tau paths the
+  # smoke run is meant to exercise. Real runs use configs/default.yaml, where
+  # the method is `scaffold`. Scaffold splitting itself is covered by
+  # tests/test_split.py.
+  method: random
+  fractions: [0.6, 0.2, 0.2]
+  seed: 20240101
+  include_chirality_in_scaffold: false
+  assignments_file: outputs/fixture_processed/split.csv
+
+fingerprints:
+  baseline:
+    kind: ecfp
+    radius: 2
+    n_bits: 512
+    use_features: false
+  retrieval_candidates: [ecfp4, fcfp4, atompair, maccs]
+
+class_weights:
+  use_pos_weight: true
+
+baselines:
+  random_forest:
+    n_estimators: 25
+    max_depth: null
+    min_samples_leaf: 1
+    class_weight: balanced
+    n_jobs: 1
+  xgboost:
+    n_estimators: 25
+    max_depth: 3
+    learning_rate: 0.3
+    subsample: 1.0
+    colsample_bytree: 1.0
+    reg_lambda: 1.0
+    n_jobs: 1
+
+gnn:
+  backbone: gin
+  hidden_dim: 32
+  num_layers: 2
+  dropout: 0.3
+  readout: mean
+  gat_heads: 2
+  batch_size: 8
+  lr: 0.01
+  weight_decay: 0.0
+  max_epochs: 12
+  early_stopping_patience: 6
+  checkpoint_dir: outputs/fixture_checkpoints
+
+uncertainty:
+  method: mc_dropout
+  mc_dropout:
+    passes: 5
+  ensemble:
+    members: 2
+
+calibration:
+  method: temperature
+  max_iter: 50
+  lr: 0.05
+
+reliability:
+  candidates: [r1, r2, r3]
+  selection: aurc_validation
+  tie_break_order: [r1, r2, r3]
+
+gate:
+  mode: budget
+  rho_target: 0.4
+  alpha: 0.1
+  confidence_level: 0.95
+  infeasible_fallback: budget
+  random_policy_repeats: 5
+
+retrieval:
+  structural:
+    enabled: true
+    top_k: 4
+    s_min: 0.2
+    m: 2
+    q_hi: 0.75
+    q_lo: 0.25
+    index_split: train
+  literature:
+    enabled: true
+    corpus_path: tests/fixtures/literature_fixture.jsonl
+    synonyms_path: tests/fixtures/synonyms_fixture.json
+    retriever: bm25
+    top_k: 3
+    min_score: 0.5
+    assay_descriptions:
+      NR-AhR: "aryl hydrocarbon receptor AhR activation nuclear receptor signalling assay"
+      SR-MMP: "mitochondrial membrane potential disruption assay"
+    task_keywords: ["in vitro", "assay", "activity", "toxicity screening"]
+
+explain:
+  provider: template
+  api:
+    api_key_env: MOLGATE_API_KEY
+    model: "claude-sonnet-5-5"
+    max_tokens: 600
+    timeout_seconds: 30
+
+eval:
+  ece_bins: 5
+  bootstrap:
+    resamples: 50
+    seed: 20240101
+    confidence_level: 0.95
+  risk_coverage_points: 10
+  audit:
+    sample_size: 6
+    stratify_by: [route]
+    seed: 20240101

@@ -1,0 +1,401 @@
+% ============================================================================
+% RECONSTRUCTED DESIGN DOCUMENT -- NOT THE AUTHOR'S PAPER
+%
+% This file was written by Claude Code from CLAUDE.md and the phase prompts
+% because the author's own docs/paper.tex was not present in the repository.
+% It is a specification of the framework and evaluation protocol so that the
+% code has a single source of truth to implement. Every choice that was
+% INFERRED rather than specified is logged in docs/DEVIATIONS.md.
+%
+% Replace this file with the author's paper when available, then re-check the
+% implementation against it and update DEVIATIONS.md.
+%
+% It contains NO RESULTS. Every results table is a placeholder marked "not run".
+% ============================================================================
+
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb,booktabs}
+
+\title{Confidence-Aware Retrieval-Augmented Molecular Property Prediction
+with Graph Neural Networks}
+\author{(author)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We describe a molecular property prediction system in which a graph neural
+network (GNN) predicts an \emph{in vitro} assay outcome and a calibrated
+reliability score decides whether supporting evidence is retrieved for human
+review. Retrieval is strictly non-interventional: it never alters the model's
+prediction. The contribution is therefore not improved predictive accuracy but
+(i) a transparent, validation-calibrated gate that concentrates retrieval on the
+cases most likely to be wrong, and (ii) an evidence channel with complete
+provenance and a rule-based agreement flag. We evaluate on a single Tox21 assay
+endpoint under a scaffold split. Tox21 labels are assay outcomes, not clinical
+or general safety labels; the system is a research-screening prototype.
+\end{abstract}
+
+% ===========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Deployed molecular screening models are used by chemists who must decide
+whether to trust an individual prediction. Two failure modes matter. First, a
+confident-looking probability on an out-of-domain scaffold. Second, retrieval
+augmentation that silently edits the prediction, leaving the user unable to tell
+model output from retrieved context. This work addresses both by separating the
+predictor from the evidence channel and by gating the evidence channel on a
+calibrated reliability score.
+
+We state the scope limit plainly: because retrieval cannot change the
+prediction, this system \emph{cannot} improve ROC-AUC or PR-AUC over its own
+backbone. Claims of predictive improvement are out of scope by construction.
+
+% ===========================================================================
+\section{Related work}
+\label{sec:related}
+
+The design draws on three lines of work: message-passing networks for molecular
+property prediction; selective prediction and confidence calibration, in
+particular temperature scaling and risk--coverage analysis; and
+retrieval-augmented generation, from which we take provenance requirements but
+not the practice of conditioning the answer on retrieved text.
+
+% ===========================================================================
+\section{Framework}
+\label{sec:framework}
+
+Let $x$ be a standardized molecule and $y \in \{0,1\}$ the binary outcome of one
+assay endpoint, possibly missing. The system is the tuple
+$(f_\theta, T, r, \tau, R_s, R_\ell, \Phi, G)$:
+
+\begin{itemize}
+  \item $f_\theta$ --- a GNN producing a logit $z = f_\theta(x)$.
+  \item $T > 0$ --- a scalar temperature, giving the calibrated probability
+        $p = \sigma(z/T)$.
+  \item $r(x) \in [0,1]$ --- a reliability score.
+  \item $\tau \in [0,1]$ --- a gate threshold.
+  \item $R_s$ --- structural retrieval over an index of training molecules.
+  \item $R_\ell$ --- literature retrieval over a local corpus.
+  \item $\Phi$ --- a rule-based evidence flag.
+  \item $G$ --- an optional summary generator.
+\end{itemize}
+
+\textbf{Routing.} The route is
+\begin{equation}
+\mathrm{route}(x) =
+\begin{cases}
+\textsc{fast}     & r(x) \ge \tau \\
+\textsc{evidence} & r(x) < \tau .
+\end{cases}
+\label{eq:route}
+\end{equation}
+
+\textbf{Immutability invariant.} Writing $\hat{y} = \mathbf{1}[p \ge 0.5]$, the
+system guarantees that for every molecule the stored triple
+$(\hat{y}, p, r)$ is identical whether or not retrieval ran, and is identical
+before and after $R_s$, $R_\ell$, $\Phi$ and $G$ execute. Retrieved records and
+generated text are stored in separate fields. This is the central design
+constraint and is enforced by test.
+
+% ===========================================================================
+\section{Method}
+\label{sec:method}
+
+% ---------------------------------------------------------------------------
+\subsection{Data, standardization and splitting}
+\label{sec:method-data}
+
+Input is the MoleculeNet Tox21 CSV with columns \texttt{smiles},
+\texttt{mol\_id} and twelve assay columns whose entries are $0$, $1$ or empty.
+Empty means \emph{not measured}, never negative.
+
+Standardization applies, in order: RDKit parse and sanitize; retain the largest
+covalent fragment by heavy-atom count; generate canonical SMILES; compute the
+InChIKey. Molecules that fail to parse or sanitize are counted and reported with
+their reason; they are never silently dropped.
+
+Records sharing an InChIKey are grouped \emph{before} splitting, so that a
+compound cannot appear in two splits. Within a group, conflicting labels are
+resolved by majority vote; ties become missing.
+
+The split is a deterministic Bemis--Murcko scaffold split in the proportions
+$0.8/0.1/0.1$. Scaffold groups are ordered by descending size with a seeded
+tie-break and assigned greedily to the split that is furthest below its target
+share. Train, validation and test are asserted disjoint at the InChIKey level,
+and assignments are written to disk.
+
+Class balance and any positive-class weight are computed on \emph{train only}.
+
+\textbf{Graph featurization.} Node features: atom type (one-hot over a fixed
+element vocabulary plus \textsc{other}), formal charge, aromaticity flag,
+hybridization (one-hot), ring-membership flag, degree and total hydrogen count.
+Edge features: bond type (one-hot), conjugation flag, ring flag. All backbones
+share this featurization, the readout, and the training budget.
+
+% ---------------------------------------------------------------------------
+\subsection{Predictor, uncertainty and calibration}
+\label{sec:method-uncertainty}
+
+Backbones are GCN, GIN and GAT, selectable by configuration. Training minimises
+masked binary cross-entropy
+\begin{equation}
+\mathcal{L} = \frac{\sum_i m_i \cdot \mathrm{BCE}(z_i, y_i)}{\max(\sum_i m_i, 1)},
+\qquad m_i = \mathbf{1}[y_i \text{ observed}],
+\label{eq:loss}
+\end{equation}
+with an optional \texttt{pos\_weight} from the train class balance. Model
+selection is early stopping on validation ROC-AUC.
+
+\textbf{Epistemic uncertainty.} With MC dropout, $T_{\mathrm{mc}}$ stochastic
+passes are taken with dropout layers active while normalization layers remain
+in evaluation mode. The alternative is a deep ensemble of $M$ members differing
+only in initialisation seed. The choice is explicit in configuration.
+
+\textbf{Calibration.} A single scalar temperature is fitted by minimising masked
+negative log-likelihood on the \emph{validation} split only, and is recorded in
+the run record. No test example participates in the fit.
+
+\textbf{Reliability scores.} With $\bar{p}$ the mean calibrated probability over
+passes (or members):
+\begin{align}
+r_1 &= \max(\bar{p}, 1-\bar{p}), \label{eq:r1}\\
+r_2 &= 1 - H_b(\bar{p}) / \log 2, \label{eq:r2}\\
+r_3 &= 1 - \mathrm{MI} / \log 2, \label{eq:r3}
+\end{align}
+where $H_b$ is the binary entropy in nats and
+$\mathrm{MI} = H_b(\bar{p}) - \frac{1}{T_{\mathrm{mc}}}\sum_t H_b(p_t)$ is the
+mutual information between prediction and parameters, a measure of epistemic
+uncertainty. All three lie in $[0,1]$.
+
+The score used by the gate is chosen by lowest area under the validation
+risk--coverage curve, with a documented deterministic tie-break. Note that for
+single-task binary classification $r_1$ and $r_2$ are both monotone increasing
+in $|\bar{p} - 0.5|$ and therefore induce the same ranking and the same
+risk--coverage curve; only $r_3$ can differ. The selection is reported with this
+caveat rather than as a substantive comparison.
+
+% ---------------------------------------------------------------------------
+\subsection{The confidence gate}
+\label{sec:method-gate}
+
+The threshold $\tau$ is selected on validation only, in one of two documented
+modes.
+
+\textbf{Budget mode.} Given a target retrieval rate $\rho^\star$,
+\begin{equation}
+\tau = Q_{\rho^\star}\big(\{r(x) : x \in \mathcal{D}_{\mathrm{val}}\}\big),
+\label{eq:tau-budget}
+\end{equation}
+the $\rho^\star$ empirical quantile of validation reliability scores. Because
+routing sends $r < \tau$ to retrieval, the quantile level is itself the
+retrieval rate; taking the $(1-\rho^\star)$ quantile instead would make
+$\rho^\star$ the coverage (see \texttt{docs/DEVIATIONS.md} D-13).
+
+\textbf{Risk-target mode.} Given a target fast-path error rate $\alpha$, let
+$e(\tau)$ and $n(\tau)$ be the errors and count among validation molecules with
+$r \ge \tau$. Let $U_{\mathrm{CP}}(e, n; 1-\delta)$ be the upper Clopper--Pearson
+bound. Then
+\begin{equation}
+\tau = \min\{\tau : U_{\mathrm{CP}}(e(\tau), n(\tau); 1-\delta) \le \alpha\},
+\label{eq:tau-risk}
+\end{equation}
+taken over the observed validation scores. If the set is empty the mode is
+\emph{infeasible}: the run records $\tau$ as \texttt{unavailable} with that
+reason and falls back to budget mode, which is also recorded.
+
+% ---------------------------------------------------------------------------
+\subsection{Structural evidence}
+\label{sec:method-structural}
+
+The index contains \emph{training} molecules only. Validation and test molecules
+are never indexed, and any record whose InChIKey equals the query's is excluded
+at query time. Similarity is Tanimoto over RDKit fingerprints computed with
+\texttt{BulkTanimotoSimilarity}.
+
+The fingerprint is chosen per endpoint on validation only, from
+$\{$ECFP4, FCFP4, Atom Pair, MACCS$\}$, by neighbor-label AUROC: for each
+validation molecule the similarity-weighted mean label of its top-$k$ training
+neighbors is scored against the true label, and the candidate with the highest
+AUROC wins.
+
+A query returns top-$k$ neighbors, each with identifier, Tanimoto similarity,
+the endpoint label if observed, and a Bemis--Murcko scaffold-match flag.
+
+\textbf{Evidence flag.} Let $N_{s}$ be the neighbors with similarity
+$\ge s_{\min}$ \emph{and} an observed label, and let $q$ be the fraction of
+$N_{s}$ whose label agrees with $\hat{y}$:
+\begin{equation}
+\Phi =
+\begin{cases}
+\textsc{insufficient} & |N_{s}| < m \\
+\textsc{supports}     & q \ge q_{\mathrm{hi}} \\
+\textsc{conflicts}    & q \le q_{\mathrm{lo}} \\
+\textsc{mixed}        & \text{otherwise.}
+\end{cases}
+\label{eq:flag}
+\end{equation}
+The parameters $s_{\min}, m, q_{\mathrm{hi}}, q_{\mathrm{lo}}, k$ are
+configuration placeholders to be tuned on validation data. $\Phi$ is advisory
+and never changes $\hat{y}$.
+
+% ---------------------------------------------------------------------------
+\subsection{Literature evidence and optional generation}
+\label{sec:method-literature}
+
+The corpus is a local JSONL or CSV file with fields \texttt{passage\_id},
+\texttt{title}, \texttt{doi\_or\_url}, \texttt{year}, \texttt{text}. Nothing is
+downloaded and nothing is synthesised. Retrieval is BM25, with TF-IDF as a
+fallback when \texttt{rank\_bm25} is unavailable.
+
+The query is built from the assay description, task keywords, and compound
+synonyms from an optional local synonyms file keyed by InChIKey. The raw SMILES
+string is never the sole query term. Each result retains
+\texttt{passage\_id}, \texttt{title}, \texttt{doi\_or\_url}, \texttt{year} and
+score. Results below a minimum score are discarded; if nothing survives the
+channel returns \emph{no suitable source found}.
+
+The structural and literature channels are separate fields end to end and are
+never merged into one evidence list.
+
+\textbf{Generation.} A provider interface exposes a default template provider
+that uses no model and no key, and an optional API provider whose key is read
+from an environment variable and never logged. Provider input is limited to the
+prediction, calibrated confidence, route, evidence flag, structural neighbor
+table, and retrieved passages with their identifiers. A valid summary restates
+$\Phi$, attaches a \texttt{passage\_id} to every factual sentence drawn from the
+literature, and states explicitly when evidence is insufficient or conflicting.
+A validator rejects any summary citing an identifier outside the supplied set,
+or whose stated flag contradicts $\Phi$, and falls back to the template summary.
+
+% ===========================================================================
+\section{Evaluation protocol}
+\label{sec:eval}
+
+Test data is touched once, in the \texttt{evaluate} stage. Every fitted
+quantity --- preprocessing statistics, class weights, temperature, reliability
+score choice, $\tau$, fingerprint choice, retrieval parameters --- is fixed on
+train and validation beforehand.
+
+% ---------------------------------------------------------------------------
+\subsection{Predictive metrics}
+\label{sec:eval-predictive}
+
+ROC-AUC and PR-AUC over molecules with an observed label. A metric that cannot
+be computed, for instance AUC on a one-class split, is reported as
+\texttt{unavailable} with a reason, never as zero.
+
+% ---------------------------------------------------------------------------
+\subsection{Calibration metrics}
+\label{sec:eval-calibration}
+
+Brier score; expected calibration error with a documented bin count
+(15 equal-width bins on $\max(p, 1-p)$); reliability-diagram data; and the
+risk--coverage curve, where coverage is the retained fraction at a reliability
+threshold and risk is the error rate among retained molecules.
+
+% ---------------------------------------------------------------------------
+\subsection{Routing metrics}
+\label{sec:eval-routing}
+
+With $F$ the \textsc{fast} set, $E$ the \textsc{evidence} set, and $\mathcal{E}$
+the misclassified molecules:
+\begin{align}
+\text{coverage}        &= |F| / n, \\
+\text{retrieval rate}  &= |E| / n, \\
+\text{selective risk}  &= |\mathcal{E} \cap F| / |F|, \\
+\text{error capture}   &= |\mathcal{E} \cap E| / |\mathcal{E}|, \\
+\text{error enrichment}&= \frac{|\mathcal{E} \cap E| / |E|}
+                               {|\mathcal{E}| / n}.
+\end{align}
+
+% ---------------------------------------------------------------------------
+\subsection{Reference policies}
+\label{sec:eval-policies}
+
+Four references: \emph{no retrieval} ($E = \emptyset$); \emph{always-on}
+($E$ = all); \emph{random} routing at the same retrieval rate, seeded and
+repeated with mean and standard deviation reported; and \emph{oracle} routing,
+which routes exactly $\mathcal{E}$ and gives error capture $1$ and selective
+risk $0$. The oracle is an upper bound, not a competitor.
+
+% ---------------------------------------------------------------------------
+\subsection{Uncertainty quantification over the test set}
+\label{sec:eval-ci}
+
+Results are aggregated over at least three seeds. Because the scaffold split is
+deterministic, these seeds vary model initialisation only, not the split; the
+reported spread is initialisation variance and is labelled as such.
+Additionally, $95\%$ percentile bootstrap intervals are computed over test
+molecules with a fixed resampling seed, so intervals are reproducible.
+
+Latency is reported per path (fast versus evidence) and only for real runs;
+on fixture runs it is reported as \emph{not run}.
+
+% ---------------------------------------------------------------------------
+\subsection{Human audit}
+\label{sec:eval-audit}
+
+A stratified random sample of routed cases is exported for two independent
+reviewers scoring assay match, chemical relevance, source quality and
+traceability, as defined in \texttt{docs/audit\_rubric.md}. From the filled
+sheets we compute Cohen's $\kappa$ per criterion, the citation-support rate and
+the unsupported-claim rate. Sheets are filled by humans, never by the system.
+
+% ===========================================================================
+\section{Results}
+\label{sec:results}
+
+\textbf{Not run.} No experiment on real Tox21 data has been performed in this
+repository. Tables are generated only by
+\texttt{scripts/make\_paper\_tables.py} from a \texttt{metrics.json} whose
+\texttt{data\_source} is \texttt{tox21}; the script refuses fixture runs. Until
+then every cell below reads \emph{not run}.
+
+\begin{table}[t]
+\caption{Predictive and calibration metrics. NOT RUN.}
+\begin{tabular}{lcccc}
+\toprule
+Model & ROC-AUC & PR-AUC & Brier & ECE \\
+\midrule
+RF (ECFP4)  & not run & not run & not run & not run \\
+XGBoost     & not run & not run & not run & not run \\
+GNN         & not run & not run & not run & not run \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Routing policies. NOT RUN.}
+\begin{tabular}{lcccc}
+\toprule
+Policy & Retr.\ rate & Sel.\ risk & Err.\ capture & Enrich. \\
+\midrule
+No retrieval & not run & not run & not run & not run \\
+Always-on    & not run & not run & not run & not run \\
+Random       & not run & not run & not run & not run \\
+Gate (ours)  & not run & not run & not run & not run \\
+Oracle       & not run & not run & not run & not run \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ===========================================================================
+\section{Limitations and responsible use}
+\label{sec:limitations}
+
+Tox21 labels are \emph{in vitro} assay outcomes. They are not clinical
+endpoints, not human safety determinations, and not regulatory classifications.
+A prediction from this system is a research-screening signal only.
+
+Further limits. One endpoint under a scaffold split leaves few positives in
+test, so intervals on routing metrics are wide and policy comparisons are
+descriptive. Retrieval cannot improve accuracy by construction. The literature
+channel reflects whatever local corpus the operator supplies and inherits its
+coverage and bias. Scaffold splits approximate but do not reproduce prospective
+distribution shift. The optional generated summary is constrained and validated
+but remains generated text, and is displayed separately from model output for
+that reason.
+
+\end{document}
