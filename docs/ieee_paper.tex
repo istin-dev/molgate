@@ -1,0 +1,822 @@
+% ============================================================================
+% IEEE conference manuscript -- molgate
+%
+% STATUS: contains NO EMPIRICAL RESULTS. No experiment has been run on real
+% Tox21 data. Table II is a specification of what will be reported; every cell
+% reads "not run" by design (CLAUDE.md hard rule 1). Do not submit to a venue
+% that requires results until Section VIII is replaced with real numbers taken
+% from outputs/runs/<run_id>/metrics.json of a run whose data_source is tox21.
+%
+% Build: pdflatex (bibliography is inline), run twice for cross-references.
+% ============================================================================
+
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{url}
+
+\begin{document}
+
+\title{Gating Evidence Retrieval on Calibrated Reliability:\\
+A Non-Interventional Architecture for Auditable\\
+Molecular Property Screening}
+
+\author{\IEEEauthorblockN{(Author)}
+\IEEEauthorblockA{\textit{(Department)} \\
+\textit{(Institution)}\\
+(City, Country) \\
+(email)}
+}
+
+\maketitle
+
+% ===========================================================================
+\begin{abstract}
+Machine-learned screening models are consumed one molecule at a time by a
+chemist who must decide whether to act on an individual prediction. Two
+properties of current practice obstruct that decision. A sigmoid output carries
+no indication of whether the compound resembles anything the model was fitted
+on, and retrieval-augmented systems typically fold retrieved context back into
+the answer, so the user can no longer separate what the model inferred from
+what a document asserted. We describe an architecture that decouples the two.
+A graph neural network emits a single immutable prediction for one \emph{in
+vitro} assay endpoint. A reliability score, computed from a
+validation-calibrated probability and an epistemic uncertainty estimate,
+determines whether a retrieval channel is activated for that molecule. The
+channel returns labelled structural neighbours drawn only from the training
+index and passages from a fixed local corpus, each with an identifier, and
+assigns a rule-based agreement flag. Retrieval is non-interventional by
+construction: the stored prediction triple is identical whether or not
+retrieval executed, which we state as an invariant and enforce by test rather
+than by convention. We therefore make no claim of improved discrimination, and
+argue that this is the correct framing, because the quantity being improved is
+the reviewer's ability to allocate attention and to audit a decision, not the
+area under a curve. The paper contributes the architecture, a
+threshold-selection procedure with two documented regimes and an explicit
+infeasibility outcome, a routing-metric suite with four reference policies
+including an oracle upper bound, and a leakage-closed evaluation protocol. We
+also report a specification defect found while implementing it, in which a
+quantile definition inverted the meaning of the retrieval-budget parameter.
+\textbf{The empirical evaluation described in Section~\ref{sec:protocol} has
+not been executed, and no results are reported.}
+\end{abstract}
+
+\begin{IEEEkeywords}
+graph neural networks, uncertainty calibration, selective prediction,
+retrieval augmentation, molecular property prediction, provenance, Tox21
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+A predictive screening model enters a laboratory workflow as a per-compound
+recommendation. The chemist reading it is not asking what the model's aggregate
+accuracy was on a held-out partition; they are asking whether \emph{this}
+number, on \emph{this} scaffold, is worth an assay slot. Aggregate metrics
+answer the first question and are silent on the second.
+
+Two distinct failure modes follow. The first is miscalibrated confidence on an
+unfamiliar region of chemical space. A network fitted on one set of scaffolds
+will emit probabilities near zero or one for compounds structurally unlike
+anything it saw, and nothing in the output distinguishes a well-supported
+interpolation from an unsupported extrapolation. The second failure mode is
+subtler and arises from the remedy. Systems that attach retrieved context to a
+prediction commonly condition the final answer on that context. When they do,
+the provenance of the answer becomes indeterminate: the user cannot tell
+whether a changed prediction reflects the model's inductive bias, a retrieved
+record, or a language model's paraphrase of one. In a regulated or
+safety-adjacent setting this is worse than no retrieval at all, because it
+manufactures an appearance of evidential support while destroying the ability
+to attribute it.
+
+We take the position that these should be solved separately, and that the
+second is solved by a prohibition rather than by a technique. Our architecture
+holds the predictor fixed and treats retrieval purely as an auditing surface
+attached to the prediction. Nothing retrieved may alter the prediction; the
+system's invariant is that the stored triple of label, calibrated probability
+and reliability is unchanged by the execution of every downstream component.
+Retrieval is further made selective, activated only for molecules whose
+reliability score falls below a threshold fitted on validation data, so that a
+finite review budget concentrates on the cases most likely to be wrong.
+
+The immediate consequence is that this system cannot improve ROC-AUC or PR-AUC
+relative to its own backbone, and we state that as a scope limit in the
+abstract rather than burying it. We regard the honest framing of the
+contribution as part of the contribution. What the architecture can improve is
+measurable, and we define how: the error rate remaining on the unreviewed path
+at a given review budget, the fraction of the model's errors that the gate
+captures, and the degree to which errors are concentrated in the reviewed set
+relative to chance.
+
+\textbf{Contributions.}
+\begin{enumerate}
+\item A non-interventional retrieval architecture for molecular screening, with
+      an immutability invariant stated formally (Section~\ref{sec:arch}) and
+      enforced by an executable assertion rather than by developer discipline.
+\item A gate-threshold selection procedure with two documented regimes, a
+      review budget and a bounded fast-path risk target using an exact binomial
+      limit, and an explicit recorded infeasibility outcome in place of a
+      silent fallback (Section~\ref{sec:gate}).
+\item A routing-metric suite with four reference policies, including an oracle
+      presented as an attainability bound rather than as a baseline
+      (Section~\ref{sec:protocol}).
+\item A provenance-complete evidence channel with a rule-based agreement flag
+      and a validator that rejects any generated summary citing an identifier
+      outside the retrieved set (Section~\ref{sec:evidence}).
+\item A documented specification defect: a quantile expression for the
+      budget-mode threshold that inverts the parameter it is named for
+      (Section~\ref{sec:defect}). We report it because an inverted retrieval
+      rate is the complement of the intended one and is not evident from
+      inspection of the formula.
+\end{enumerate}
+
+% ===========================================================================
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Learned molecular representations}
+Message-passing neural networks operate directly on the molecular graph and
+have displaced fixed descriptors for many property-prediction tasks
+\cite{gilmer2017}. The backbones we support are representative rather than
+novel: spectral graph convolution \cite{kipf2017}, the sum-aggregation
+formulation whose discriminative power matches the Weisfeiler--Lehman test
+\cite{xu2019}, and attention-weighted neighbourhood aggregation
+\cite{velickovic2018}. Directed message passing with learned atom and bond
+features remains a strong reference point in this domain \cite{yang2019}, and
+the MoleculeNet suite established the benchmark conventions, including the
+Tox21 panel, that we follow \cite{wu2018,huang2016}. Our work is deliberately
+agnostic to the backbone. The architecture treats it as a replaceable
+component, and the evaluation protocol holds featurization, readout and
+training budget fixed across backbone choices so that any comparison is
+attributable.
+
+\subsection{Calibration and uncertainty}
+Modern networks are systematically overconfident, and a single scalar
+temperature fitted on held-out data corrects much of the discrepancy without
+disturbing the ranking \cite{guo2017}. Epistemic uncertainty is commonly
+estimated either by interpreting dropout at inference as approximate Bayesian
+inference \cite{gal2016} or by an ensemble of independently initialised members
+\cite{lakshminarayanan2017}. Both have been assessed specifically for molecular
+property prediction, where the recurring conclusion is that ensembles are
+stronger, dropout is cheaper, and neither is trustworthy without calibration
+\cite{hirschfeld2020,scalia2020,mervin2021}. We take the uncomfortable
+implication seriously: an uncertainty estimate whose calibration was fitted
+with any visibility of the test partition is not an uncertainty estimate, and
+the protocol in Section~\ref{sec:protocol} is organised around closing that
+path.
+
+\subsection{Selective prediction}
+A classifier equipped with a rejection option trades coverage against risk, and
+the risk--coverage curve is the natural object of study
+\cite{elyaniv2010,geifman2017}; the maximum softmax response is a durable
+baseline for the underlying detection problem \cite{hendrycks2017}. Our gate is
+a selective predictor whose rejected region is routed to evidence retrieval
+rather than to abstention. The distinction matters. An abstaining classifier
+returns nothing on the rejected region, whereas our system still returns its
+prediction there and adds material with which a human can contest it. Coverage
+is therefore not a measure of usefulness in our setting, which is why we report
+error capture and enrichment alongside it.
+
+\subsection{Retrieval and its provenance obligations}
+Retrieval-augmented generation conditions a generator on retrieved documents
+\cite{lewis2020}, which is precisely the coupling we decline. We adopt the
+provenance requirement, that every assertion carry a resolvable identifier, and
+reject the conditioning, because generative components fabricate plausible
+unsupported content \cite{ji2023} and a fabricated citation in a toxicity
+screening report is a failure with physical consequences. Structural similarity
+search over circular fingerprints \cite{rogers2010} and lexical retrieval with
+a probabilistic relevance model \cite{robertson2009} are long established and
+are used here as components, not as results.
+
+\subsection{Positioning}
+The individual elements above are standard. What we claim is the composition
+and the discipline imposed on it: a calibrated reliability score used as a
+routing signal for an evidence channel that is forbidden, by tested invariant,
+from influencing the prediction it annotates, evaluated under a protocol in
+which every fitted quantity is demonstrably fitted without test visibility.
+
+% ===========================================================================
+\section{Architecture}
+\label{sec:arch}
+
+Let $x$ denote a standardized molecule and $y \in \{0,1\}$ the outcome of a
+single assay endpoint, which may be unobserved. The system is the tuple
+\begin{equation}
+\mathcal{S} = (f_\theta,\; T,\; r,\; \tau,\; R_s,\; R_\ell,\; \Phi,\; G),
+\end{equation}
+whose components are a graph network $f_\theta$ emitting a logit
+$z = f_\theta(x)$; a scalar temperature $T > 0$ giving the calibrated
+probability $p = \sigma(z/T)$; a reliability score $r(x) \in [0,1]$; a gate
+threshold $\tau$; structural retrieval $R_s$ over an index of training
+molecules; literature retrieval $R_\ell$ over a fixed local corpus; a
+rule-based evidence flag $\Phi$; and an optional summary generator $G$.
+
+\subsection{Routing}
+With $\hat{y} = \mathbf{1}[p \ge 1/2]$ the decision, the route is
+\begin{equation}
+\mathrm{route}(x) =
+\begin{cases}
+\textsc{fast}     & r(x) \ge \tau,\\
+\textsc{evidence} & r(x) < \tau.
+\end{cases}
+\label{eq:route}
+\end{equation}
+The \textsc{fast} path returns the prediction alone. The \textsc{evidence} path
+returns the same prediction together with the outputs of $R_s$, $R_\ell$,
+$\Phi$ and, when enabled, $G$.
+
+\subsection{The immutability invariant}
+\label{sec:invariant}
+We require that for every molecule $x$,
+\begin{equation}
+(\hat{y}, p, r)\big|_{\text{before } R_s, R_\ell, \Phi, G}
+\;=\;
+(\hat{y}, p, r)\big|_{\text{after}},
+\label{eq:immutable}
+\end{equation}
+and that the triple is identical under both routes. Retrieved records,
+agreement flags and generated text occupy separate fields of the output record
+and are never written back into the prediction fields.
+
+This is a property of the implementation rather than of the mathematics, so
+stating it is insufficient. In our implementation the prediction fields are
+fingerprinted before the evidence stage and the fingerprint is re-checked
+afterwards; a mismatch raises rather than warns, and a regression test
+constructs an evidence record and asserts equality of the prediction columns.
+We emphasise this mechanism because the invariant is exactly the kind of
+property that erodes silently under maintenance. A later contributor adding a
+convenience that overwrites a probability with a neighbour-weighted average
+would not be caught by any accuracy metric.
+
+\subsection{Reporting contract}
+Every output is sectioned into model output, route, structural evidence,
+literature evidence and optional summary. The separation is presentational as
+well as architectural, because a reviewer who cannot see where the model
+stopped and the corpus began is unable to audit either.
+
+% ===========================================================================
+\section{Method}
+\label{sec:method}
+
+\subsection{Standardization, grouping and splitting}
+Input is the Tox21 table of SMILES strings, compound identifiers and twelve
+assay columns whose entries are $0$, $1$ or empty. An empty entry means
+\emph{not measured}. Treating it as negative would inject label noise in
+proportion to the missingness rate, which in this panel is substantial, so
+missingness is carried through the loss and the per-endpoint metrics as an
+explicit mask.
+
+Standardization parses and sanitizes the structure, retains the largest
+covalent fragment by heavy-atom count, regenerates canonical SMILES and
+computes an InChIKey. Structures that fail to parse are counted and reported
+with a reason, never discarded silently, since a parse-failure rate is itself a
+property of the dataset version and belongs in the run record.
+
+Records sharing an InChIKey are grouped \emph{before} splitting, so that
+duplicate representations of one compound cannot straddle two partitions.
+Within a group, disagreeing labels are resolved by majority and ties are set to
+missing. The split is a deterministic Bemis--Murcko scaffold partition
+\cite{bemis1996} in proportions $0.8/0.1/0.1$: scaffold groups are ordered by
+descending size with a seeded tie-break and assigned greedily to whichever
+partition is furthest below its target share. Disjointness is asserted at the
+InChIKey level and the assignment is written to disk. A scaffold split
+approximates prospective distributional shift and is a more demanding protocol
+than random partitioning \cite{sheridan2013}; it does not reproduce prospective
+shift, and we do not claim that it does.
+
+Any positive-class weight and all preprocessing statistics are computed on the
+training partition alone.
+
+\subsection{Featurization and training}
+Atom features are element identity over a fixed vocabulary with an
+out-of-vocabulary slot, formal charge, an aromaticity flag, hybridization, a
+ring-membership flag, degree and total hydrogen count. Bond features are bond
+type, a conjugation flag and a ring flag. Training minimises masked binary
+cross-entropy,
+\begin{equation}
+\mathcal{L} = \frac{\sum_i m_i \,\mathrm{BCE}(z_i, y_i)}
+                   {\max\!\big(\textstyle\sum_i m_i,\, 1\big)},
+\qquad m_i = \mathbf{1}[y_i \text{ observed}],
+\label{eq:loss}
+\end{equation}
+with model selection by early stopping on validation ROC-AUC. The denominator
+guard keeps the loss defined for a batch in which every label is missing, a
+case that does occur under scaffold splitting and that would otherwise produce
+a not-a-number which propagates into the weights.
+
+One asymmetry deserves disclosure rather than a footnote. Spectral graph
+convolution as ordinarily formulated has no path for edge attributes, whereas
+the sum-aggregation and attention backbones consume bond features. The
+featurization, readout and training budget are held constant, but a number
+obtained from that backbone is a number for a model without edge features, and
+the run record stores a flag to that effect so that a later comparison cannot
+be read as architecture-only.
+
+\subsection{Epistemic uncertainty and calibration}
+Two estimators are supported. Under MC dropout, $T_{\mathrm{mc}}$ stochastic
+forward passes are taken with dropout active while normalization layers are
+held in evaluation mode, so that batch statistics do not become a second,
+uncontrolled source of variation. The alternative is a compact ensemble of $M$
+members differing only in initialisation seed. The choice is explicit in
+configuration and is recorded, because the two estimators do not produce
+interchangeable uncertainty scales.
+
+A single temperature is fitted by minimising masked negative log-likelihood on
+the validation partition only. We optimise $\log T$ rather than $T$ so that
+positivity holds without a constraint, and we record both the fitted value and
+whether the optimiser converged, since a non-converged temperature reported as
+a number is indistinguishable from a converged one.
+
+\subsection{Reliability scores}
+Let $\bar{p}$ be the mean calibrated probability across passes or members and
+$H_b$ the binary entropy in nats. We consider
+\begin{align}
+r_1 &= \max(\bar{p},\, 1-\bar{p}),
+\label{eq:r1}\\
+r_2 &= 1 - H_b(\bar{p})/\log 2,
+\label{eq:r2}\\
+r_3 &= 1 - \mathrm{MI}/\log 2,
+\quad
+\mathrm{MI} = H_b(\bar{p}) - \frac{1}{T_{\mathrm{mc}}}\sum_t H_b(p_t).
+\label{eq:r3}
+\end{align}
+All three lie in $[0,1]$. The score used by the gate is selected by lowest area
+under the validation risk--coverage curve, with a deterministic tie-break.
+
+We record an analytical observation that bears on how such a selection may be
+reported. For single-task binary classification, $r_1$ and $r_2$ are both
+strictly increasing functions of $|\bar{p} - 1/2|$. They therefore induce the
+same ordering of molecules, hence the same risk--coverage curve and the same
+area under it, and any threshold expressible in one is expressible in the
+other. A selection among $\{r_1, r_2, r_3\}$ is thus a two-way choice between a
+confidence-based and a disagreement-based signal, not a three-way comparison,
+and reporting $r_1$ against $r_2$ as an empirical finding would be reporting
+rounding. Our run record carries a flag marking the tie. The distinction
+becomes substantive only for multi-class or multi-task outputs, where the two
+cease to be monotone in one another.
+
+% ===========================================================================
+\section{Gate Threshold Selection}
+\label{sec:gate}
+
+The threshold is fitted on validation data in one of two regimes, and which
+regime was used is part of the reported configuration rather than an
+implementation detail.
+
+\subsection{Budget regime}
+Given a target retrieval rate $\rho^\star$, operationally the share of
+compounds a reviewer can afford to examine,
+\begin{equation}
+\tau = Q_{\rho^\star}\big(\{r(x) : x \in \mathcal{D}_{\mathrm{val}}\}\big),
+\label{eq:tau-budget}
+\end{equation}
+the $\rho^\star$ empirical quantile of validation reliability scores.
+
+\subsection{Risk-target regime}
+Given a tolerance $\alpha$ on the error rate of the unreviewed path, let
+$e(\tau)$ and $n(\tau)$ be the errors and the count among validation molecules
+with $r \ge \tau$, and let $U_{\mathrm{CP}}(e, n; 1-\delta)$ be the exact
+Clopper--Pearson upper confidence limit \cite{clopper1934}. Then
+\begin{equation}
+\tau = \min\big\{\tau : U_{\mathrm{CP}}(e(\tau), n(\tau); 1-\delta)
+            \le \alpha \big\},
+\label{eq:tau-risk}
+\end{equation}
+minimised over observed validation scores so that coverage is as large as the
+constraint permits. The exact bound rather than a normal approximation is used
+deliberately: the admissible region is small-$n$ by construction, because
+raising $\tau$ shrinks the retained set, and a Wald interval is unreliable
+exactly there.
+
+The constraint set can be empty, which happens whenever no retained subset is
+small enough for the bound to clear $\alpha$. We treat this as a reportable
+outcome rather than an error. The run records the threshold as
+\texttt{unavailable} together with the reason, falls back to the budget regime,
+and records that it did so. A system that silently substituted the nearest
+feasible threshold would present an unmet risk guarantee as a met one.
+
+\subsection{A specification defect in the budget regime}
+\label{sec:defect}
+Our originating specification defined the budget threshold as the
+$(1 - \rho^\star)$ quantile while describing $\rho^\star$ as a retrieval
+budget. The two statements are inconsistent. Because routing
+(\ref{eq:route}) sends $r < \tau$ to retrieval, the fraction routed is the
+quantile \emph{level} itself; the $(1-\rho^\star)$ quantile therefore routes
+$1 - \rho^\star$ of the population, making $\rho^\star$ the coverage rather
+than the budget. At a nominal budget of $0.3$ the specified formula sends
+approximately $70\%$ of compounds to review.
+
+We adopt (\ref{eq:tau-budget}), so that the parameter means what its name says,
+and verify it with a test asserting that the achieved validation retrieval rate
+matches $\rho^\star$ across several targets. We report the defect for two
+reasons. It is invisible to inspection, since both forms are dimensionally
+sensible and both produce a threshold in range. And it is invisible to accuracy
+testing, since the predictor is unaffected; only the budget is, by its
+complement. We suggest that any published selective-prediction threshold
+defined through a quantile be accompanied by the achieved rate as a consistency
+check.
+
+% ===========================================================================
+\section{Evidence Channel}
+\label{sec:evidence}
+
+\subsection{Structural neighbours}
+The index contains training molecules only. Validation and test molecules are
+never indexed, and any record whose InChIKey matches the query is excluded at
+query time, which prevents a compound from being returned as evidence for
+itself. Similarity is Tanimoto over RDKit fingerprints computed in bulk; at
+this dataset scale an exhaustive comparison is inexpensive and no approximate
+index is required.
+
+The fingerprint is selected per endpoint on validation data from a candidate
+set of circular, feature-circular, atom-pair and key-based descriptors, scored
+by neighbour-label AUROC: for each validation molecule the similarity-weighted
+mean label of its top-$k$ training neighbours is evaluated against the true
+label, and the highest-scoring candidate is fixed. A query returns top-$k$
+neighbours, each carrying an identifier, the similarity value, the endpoint
+label where observed, and a scaffold-match flag.
+
+\subsection{Agreement flag}
+Let $N_s$ be the returned neighbours with similarity at least $s_{\min}$
+\emph{and} an observed label, and let $q$ be the fraction of $N_s$ whose label
+agrees with $\hat{y}$. Then
+\begin{equation}
+\Phi =
+\begin{cases}
+\textsc{insufficient} & |N_s| < m,\\
+\textsc{supports}     & q \ge q_{\mathrm{hi}},\\
+\textsc{conflicts}    & q \le q_{\mathrm{lo}},\\
+\textsc{mixed}        & \text{otherwise.}
+\end{cases}
+\label{eq:flag}
+\end{equation}
+Unlabelled neighbours are excluded from both $|N_s|$ and $q$, since including
+them would let a neighbour carrying no measurement contribute to an agreement
+statistic. The flag is advisory and, by (\ref{eq:immutable}), cannot alter
+$\hat{y}$. The parameters $s_{\min}$, $m$, $q_{\mathrm{hi}}$, $q_{\mathrm{lo}}$
+and $k$ are documented placeholders to be tuned on validation data; we do not
+present our defaults as findings.
+
+\subsection{Literature passages}
+The corpus is a local file of passages with an identifier, title, resolvable
+reference, year and text. Nothing is fetched at inference time and nothing is
+synthesised. Retrieval is BM25 \cite{robertson2009} with a TF-IDF fallback. The
+query is assembled from the assay description, task keywords and compound
+synonyms drawn from an optional local table keyed by InChIKey; a raw SMILES
+string is never the sole query term, since lexical retrieval over SMILES tokens
+returns near-noise. Results below a score floor are discarded, and when nothing
+survives the channel returns \emph{no suitable source found} rather than its
+best weak match. The structural and literature channels remain separate fields
+end to end.
+
+\subsection{Optional generation and its validator}
+Generation is optional and the system runs end to end without it. A template
+provider that uses no model and no credential is the default; an API provider
+is available, reads its credential from the environment only, and is never
+permitted to write it to a log, configuration snapshot or run record. Provider
+input is restricted to the prediction, calibrated confidence, route, agreement
+flag, neighbour table and retrieved passages with their identifiers.
+
+A summary is valid only if it restates $\Phi$ consistently, attaches an
+identifier to every factual claim drawn from the corpus, and states explicitly
+when evidence is insufficient or conflicting. A validator rejects any summary
+citing an identifier outside the supplied set, or asserting a flag that
+contradicts $\Phi$, and falls back to the template. Because the template is the
+fallback of last resort, we verify that the template itself validates under
+every combination of flag and evidence availability; an implementation in which
+the fallback can be rejected has no terminal state.
+
+% ===========================================================================
+\section{Evaluation Protocol}
+\label{sec:protocol}
+
+We state the protocol in full before reporting anything, so that it is fixed
+independently of outcomes.
+
+\subsection{Leakage closure}
+The test partition is read once, in a terminal evaluation stage. Every fitted
+quantity is fixed beforehand on training and validation data: preprocessing
+statistics, class weights, the temperature, the reliability-score choice, the
+gate threshold, the fingerprint choice and all retrieval parameters.
+Table~\ref{tab:fit} enumerates them, which we consider the minimum auditable
+disclosure for a selective-prediction result, since a gate threshold tuned with
+test visibility would inflate every routing metric simultaneously and
+undetectably.
+
+\begin{table}[t]
+\caption{Fitted quantities and the data each is fitted on.
+Nothing is fitted on test.}
+\label{tab:fit}
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Quantity & Fitted on & Stage \\
+\midrule
+Preprocessing statistics    & train      & prepare \\
+Positive-class weight       & train      & train \\
+Network parameters $\theta$ & train      & train \\
+Early-stopping point        & validation & train \\
+Temperature $T$             & validation & calibrate \\
+Reliability score $r$       & validation & calibrate \\
+Gate threshold $\tau$       & validation & route \\
+Fingerprint choice          & validation & route \\
+Retrieval parameters        & validation & route \\
+\midrule
+Reported metrics            & test       & evaluate \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Predictive and calibration metrics}
+ROC-AUC and PR-AUC are computed over molecules with an observed label. A metric
+that cannot be computed, an AUC on a partition containing a single class for
+instance, is reported as \texttt{unavailable} with a reason and never as zero,
+since a zero is arithmetically indistinguishable from a worst-case score.
+Calibration is reported as the Brier score and an expected calibration error
+over $15$ equal-width bins on $\max(p, 1-p)$, with the bin count stated because
+the statistic depends on it, together with reliability-diagram data and the
+risk--coverage curve.
+
+\subsection{Routing metrics}
+Let $F$ and $E$ be the fast and evidence sets, $n = |F| + |E|$, and
+$\mathcal{E}$ the set of misclassified molecules. We report
+\begin{align}
+\text{coverage} &= |F|/n,
+&\text{retrieval rate} &= |E|/n,\\
+\text{selective risk} &= \frac{|\mathcal{E} \cap F|}{|F|},
+&\text{error capture} &= \frac{|\mathcal{E} \cap E|}{|\mathcal{E}|},
+\end{align}
+\begin{equation}
+\text{error enrichment} =
+\frac{|\mathcal{E} \cap E| \,/\, |E|}{|\mathcal{E}| \,/\, n}.
+\end{equation}
+Enrichment is the operative quantity. It is the factor by which routing
+concentrates errors relative to examining the same number of compounds at
+random, and a value at or below one means the gate has earned nothing.
+
+\subsection{Reference policies}
+Four references frame any routing number. \emph{No retrieval} takes
+$E = \emptyset$ and fixes the unassisted error rate. \emph{Always-on} takes $E$
+as the whole set and fixes the cost ceiling. \emph{Random} routes at the same
+measured rate with a fixed seed, repeated, with mean and dispersion reported;
+this is the comparison that matters, since a gate must beat chance at equal
+budget. \emph{Oracle} routes exactly $\mathcal{E}$, attaining unit error
+capture and zero selective risk; it is an attainability bound and not a
+competitor.
+
+\subsection{Uncertainty on reported quantities}
+Results are aggregated over at least three seeds. Because the scaffold split is
+deterministic it is identical across seeds, so the reported spread is
+initialisation variance only and is labelled as such in the run record. We flag
+this because a seed-averaged interval is routinely read as including split
+variance. In addition, $95\%$ percentile bootstrap intervals are computed over
+test molecules with a fixed resampling seed, so that intervals are
+reproducible. We anticipate wide intervals on routing metrics for a single
+endpoint under a scaffold split, where the positive count in the test partition
+is small, and we therefore commit in advance to presenting policy comparisons
+descriptively unless intervals separate.
+
+\subsection{Human audit}
+A stratified sample of evidence-path cases is exported with a blinded rubric
+covering identifier resolvability, relevance, flag correctness and summary
+faithfulness. Two reviewers score independently and agreement is reported as
+Cohen's $\kappa$. The system never writes to the rubric columns.
+
+\subsection{Reproducibility record}
+Each run writes a configuration snapshot, a version manifest including library
+versions and the source revision, the metrics file, per-molecule predictions
+and the routing table. The metrics file carries a provenance tag distinguishing
+real data from fixture data, and every report, table and interface rendering of
+a fixture run is required to label it as such. The table-generation script
+refuses a fixture run outright, so that synthetic numbers cannot reach a
+manuscript by omission.
+
+% ===========================================================================
+\section{Status of the Empirical Evaluation}
+\label{sec:status}
+
+\begin{table}[t]
+\caption{Reporting template. No experiment has been executed on real assay
+data. Every cell is \emph{not run}, and no value may be inferred from this
+table.}
+\label{tab:results}
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Metric & Baseline & GNN & GNN + gate \\
+\midrule
+ROC-AUC                  & not run & not run & not run \\
+PR-AUC                   & not run & not run & not run \\
+Brier                    & not run & not run & not run \\
+ECE (15 bins)            & not run & not run & not run \\
+AURC                     & not run & not run & not run \\
+\midrule
+Coverage                 & ---     & ---     & not run \\
+Retrieval rate           & ---     & ---     & not run \\
+Selective risk           & ---     & ---     & not run \\
+Error capture            & ---     & ---     & not run \\
+Error enrichment         & ---     & ---     & not run \\
+\midrule
+Cohen's $\kappa$ (audit) & ---     & ---     & not run \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The implementation is complete and its test suite passes, and the full
+documented pipeline executes end to end on a small synthetic fixture whose
+outputs are tagged as fixture data throughout. No run has been performed on
+real assay data. Accordingly, Table~\ref{tab:results} is a reporting template
+and not a result, and we make no empirical claim anywhere in this manuscript.
+Figures derived from the fixture are deliberately withheld, because a
+seven-molecule test partition produces values that read as results while
+carrying no information; latency in particular is recorded as \emph{not run}
+rather than measured on synthetic data.
+
+We state this explicitly because the alternative is worse. A placeholder number
+in a manuscript draft is a number that may survive into a submission, and a
+selective-prediction result is exactly the kind of quantity a reader cannot
+sanity-check from context.
+
+% ===========================================================================
+\section{Limitations}
+\label{sec:limitations}
+
+Several limitations are structural and will not be removed by tuning.
+
+\emph{No discrimination gain is possible.} The prediction is immutable, so
+retrieval cannot alter ROC-AUC or PR-AUC. The contribution is selective-risk
+behaviour at a review budget, and the provenance of the material a reviewer
+sees. A reader who expects an accuracy improvement will find none, by design.
+
+\emph{Statistical power is limited.} A single endpoint under a scaffold split
+leaves few positives in the test partition. Bootstrap intervals on error
+capture in particular will be wide, and most policy comparisons should be
+expected not to separate at conventional levels.
+
+\emph{The literature channel inherits its corpus.} Coverage, recency and bias
+of the evidence surface are properties of the supplied corpus, not of the
+method. The score floor for discarding weak matches is corpus-dependent, since
+BM25 scores are unnormalised, and a value transferred from another corpus is
+meaningless.
+
+\emph{Scaffold splitting is a proxy.} It approximates prospective shift and is
+more demanding than random partitioning, but it is not a prospective
+evaluation.
+
+\emph{Assay semantics.} Tox21 labels are \emph{in vitro} assay outcomes. They
+are not clinical endpoints, not safety determinations and not regulatory
+classifications. The system is a research-screening prototype and carries that
+statement in its interface as well as in this manuscript.
+
+\emph{Uncertainty estimator scope.} MC dropout and a compact ensemble are both
+approximations and neither is calibrated out of the box. The comparison between
+them is specified in the protocol but has not been run.
+
+% ===========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We have described an architecture in which a calibrated reliability score
+decides whether a molecular prediction is accompanied by retrieved evidence,
+and in which retrieval is forbidden by tested invariant from altering the
+prediction it annotates. The design choices we regard as transferable are not
+the components but the constraints: separating the predictor from the evidence
+channel so that provenance remains attributable; fitting every gate and
+retrieval parameter without test visibility and disclosing the mapping;
+reporting an infeasible risk target as infeasible rather than substituting a
+nearby threshold; and refusing to emit a number for anything that was not run.
+The accompanying implementation enforces the last of these mechanically, by
+tagging synthetic runs and refusing to generate manuscript tables from them.
+
+The empirical programme specified in Section~\ref{sec:protocol} remains to be
+executed. Its first obligation is a single real-data run of the full pipeline on
+one endpoint, with the threshold regime and all placeholder parameters fixed on
+validation data beforehand. Its second is the two-reviewer audit, which is the
+only part of the protocol able to assess whether the retrieved material is
+useful to a human rather than merely well-formed.
+
+% ===========================================================================
+\section*{Reproducibility Statement}
+
+All thresholds, seeds and parameter values are carried in a single
+configuration file, snapshotted into every run directory alongside a library
+version manifest and the source revision. The default parameter values
+distributed with the implementation are placeholders to be tuned on validation
+data and are not results. Runs on synthetic fixture data are tagged as such in
+their metrics file and are refused by the table-generation script.
+
+% ===========================================================================
+\begin{thebibliography}{00}
+
+\bibitem{gilmer2017} J. Gilmer, S. S. Schoenholz, P. F. Riley, O. Vinyals, and
+G. E. Dahl, ``Neural message passing for quantum chemistry,'' in \emph{Proc.
+Int. Conf. Machine Learning (ICML)}, 2017, pp. 1263--1272.
+
+\bibitem{kipf2017} T. N. Kipf and M. Welling, ``Semi-supervised classification
+with graph convolutional networks,'' in \emph{Proc. Int. Conf. Learning
+Representations (ICLR)}, 2017.
+
+\bibitem{xu2019} K. Xu, W. Hu, J. Leskovec, and S. Jegelka, ``How powerful are
+graph neural networks?'' in \emph{Proc. Int. Conf. Learning Representations
+(ICLR)}, 2019.
+
+\bibitem{velickovic2018} P. Veli\v{c}kovi\'{c}, G. Cucurull, A. Casanova,
+A. Romero, P. Li\`{o}, and Y. Bengio, ``Graph attention networks,'' in
+\emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2018.
+
+\bibitem{yang2019} K. Yang \emph{et al.}, ``Analyzing learned molecular
+representations for property prediction,'' \emph{J. Chem. Inf. Model.},
+vol. 59, no. 8, pp. 3370--3388, 2019.
+
+\bibitem{wu2018} Z. Wu \emph{et al.}, ``MoleculeNet: A benchmark for molecular
+machine learning,'' \emph{Chem. Sci.}, vol. 9, no. 2, pp. 513--530, 2018.
+
+\bibitem{huang2016} R. Huang \emph{et al.}, ``Tox21Challenge to build
+predictive models of nuclear receptor and stress response pathways as mediated
+by exposure to environmental chemicals and drugs,'' \emph{Front. Environ.
+Sci.}, vol. 3, p. 85, 2016.
+
+\bibitem{guo2017} C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger, ``On
+calibration of modern neural networks,'' in \emph{Proc. Int. Conf. Machine
+Learning (ICML)}, 2017, pp. 1321--1330.
+
+\bibitem{gal2016} Y. Gal and Z. Ghahramani, ``Dropout as a Bayesian
+approximation: Representing model uncertainty in deep learning,'' in \emph{Proc.
+Int. Conf. Machine Learning (ICML)}, 2016, pp. 1050--1059.
+
+\bibitem{lakshminarayanan2017} B. Lakshminarayanan, A. Pritzel, and
+C. Blundell, ``Simple and scalable predictive uncertainty estimation using deep
+ensembles,'' in \emph{Advances in Neural Information Processing Systems
+(NeurIPS)}, 2017, pp. 6402--6413.
+
+\bibitem{hirschfeld2020} L. Hirschfeld, K. Swanson, K. Yang, R. Barzilay, and
+C. W. Coley, ``Uncertainty quantification using neural networks for molecular
+property prediction,'' \emph{J. Chem. Inf. Model.}, vol. 60, no. 8,
+pp. 3770--3780, 2020.
+
+\bibitem{scalia2020} G. Scalia, C. A. Grambow, B. Pernici, Y.-P. Li, and
+W. H. Green, ``Evaluating scalable uncertainty estimation methods for deep
+learning-based molecular property prediction,'' \emph{J. Chem. Inf. Model.},
+vol. 60, no. 6, pp. 2697--2717, 2020.
+
+\bibitem{mervin2021} L. H. Mervin, S. Johansson, E. Semenova, K. A. Giblin, and
+O. Engkvist, ``Uncertainty quantification in drug design,'' \emph{Drug
+Discovery Today}, vol. 26, no. 2, pp. 474--489, 2021.
+
+\bibitem{elyaniv2010} R. El-Yaniv and Y. Wiener, ``On the foundations of
+noise-free selective classification,'' \emph{J. Machine Learning Research},
+vol. 11, pp. 1605--1641, 2010.
+
+\bibitem{geifman2017} Y. Geifman and R. El-Yaniv, ``Selective classification
+for deep neural networks,'' in \emph{Advances in Neural Information Processing
+Systems (NeurIPS)}, 2017, pp. 4878--4887.
+
+\bibitem{hendrycks2017} D. Hendrycks and K. Gimpel, ``A baseline for detecting
+misclassified and out-of-distribution examples in neural networks,'' in
+\emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2017.
+
+\bibitem{lewis2020} P. Lewis \emph{et al.}, ``Retrieval-augmented generation
+for knowledge-intensive NLP tasks,'' in \emph{Advances in Neural Information
+Processing Systems (NeurIPS)}, 2020, pp. 9459--9474.
+
+\bibitem{ji2023} Z. Ji \emph{et al.}, ``Survey of hallucination in natural
+language generation,'' \emph{ACM Computing Surveys}, vol. 55, no. 12,
+pp. 1--38, 2023.
+
+\bibitem{rogers2010} D. Rogers and M. Hahn, ``Extended-connectivity
+fingerprints,'' \emph{J. Chem. Inf. Model.}, vol. 50, no. 5, pp. 742--754,
+2010.
+
+\bibitem{bemis1996} G. W. Bemis and M. A. Murcko, ``The properties of known
+drugs. 1. Molecular frameworks,'' \emph{J. Med. Chem.}, vol. 39, no. 15,
+pp. 2887--2893, 1996.
+
+\bibitem{robertson2009} S. Robertson and H. Zaragoza, ``The probabilistic
+relevance framework: BM25 and beyond,'' \emph{Foundations and Trends in
+Information Retrieval}, vol. 3, no. 4, pp. 333--389, 2009.
+
+\bibitem{clopper1934} C. J. Clopper and E. S. Pearson, ``The use of confidence
+or fiducial limits illustrated in the case of the binomial,''
+\emph{Biometrika}, vol. 26, no. 4, pp. 404--413, 1934.
+
+\bibitem{sheridan2013} R. P. Sheridan, ``Time-split cross-validation as a
+method for estimating the goodness of prospective prediction,'' \emph{J. Chem.
+Inf. Model.}, vol. 53, no. 4, pp. 783--790, 2013.
+
+\bibitem{fey2019} M. Fey and J. E. Lenssen, ``Fast graph representation
+learning with PyTorch Geometric,'' in \emph{ICLR Workshop on Representation
+Learning on Graphs and Manifolds}, 2019.
+
+\bibitem{rdkit} G. Landrum \emph{et al.}, ``RDKit: Open-source
+cheminformatics.'' [Online]. Available: \url{https://www.rdkit.org}
+
+\end{thebibliography}
+
+\end{document}

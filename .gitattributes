@@ -1,0 +1,17 @@
+# Normalize line endings so the repo is identical on Windows, macOS and Linux.
+* text=auto eol=lf
+
+# Windows-only helpers keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary: never diffed, never line-ending converted.
+*.pdf binary
+*.png binary
+*.jpg binary
+*.pt binary
+*.pth binary
+*.joblib binary
+
+# Generated previews: collapse in pull-request diffs.
+docs/reports/*.pdf linguist-generated=true

@@ -312,11 +312,37 @@ running end to end with no API key, and the table script refusing fixture runs.
 ## Repository layout
 
 ```
-configs/      default.yaml (real runs), fixture.yaml (smoke runs)
-data/         gitignored: raw/, processed/, literature/
-docs/         paper.tex, DEVIATIONS.md, audit_rubric.md
-scripts/      make_paper_tables.py, demo.py
-src/molgate/  data/ features/ models/ uncertainty/ gate/ retrieval/ explain/ eval/ cli.py
-tests/        tests + fixtures/ (synthetic, labelled FIXTURE)
-outputs/      gitignored: runs/<run_id>/, state/, checkpoints/
+configs/        default.yaml (real runs), fixture.yaml (smoke runs)
+data/           gitignored: raw/, processed/, literature/
+docs/           paper.tex, ieee_paper.tex, DEVIATIONS.md, audit_rubric.md
+docs/reports/   generated PDFs (see below)
+scripts/        make_paper_tables.py, demo.py
+scripts/reports/ PDF generators for docs/reports/
+src/molgate/    data/ features/ models/ uncertainty/ gate/ retrieval/ explain/ eval/ cli.py
+tests/          tests + fixtures/ (synthetic, labelled FIXTURE)
+outputs/        gitignored: runs/<run_id>/, state/, checkpoints/
+```
+
+## Documents
+
+| File | What it is |
+|---|---|
+| `docs/paper.tex` | Design specification and evaluation protocol. **A reconstruction**, not an author's paper — see DEVIATIONS D-00. Contains no results. |
+| `docs/ieee_paper.tex` | IEEEtran conference manuscript. Compile with `pdflatex` twice, or open in Overleaf. **Contains no results**; its Table II is a reporting template whose every cell reads "not run". |
+| `docs/DEVIATIONS.md` | D-00 … D-13: every point where the code departs from the specification, and why. |
+| `docs/audit_rubric.md` | The blinded two-reviewer rubric for the human audit. |
+| `docs/reports/build-report.pdf` | Build and verification report: commands run, what passed, open decisions. |
+| `docs/reports/developer-handbook.pdf` | Code map, the hard-rule → enforcement → test table, and ten ready-to-use prompts for continuing the work. |
+| `docs/reports/ieee-paper-preview.pdf` | Two-column preview rendered from `docs/ieee_paper.tex`. Convenience only — the `.tex` is the submission artifact. |
+
+### Regenerating the PDFs
+
+The generators need two extra packages that are **not** project dependencies,
+because nothing in `src/molgate/` imports them:
+
+```bash
+pip install reportlab pypdf
+python scripts/reports/make_report.py
+python scripts/reports/make_handbook.py
+python scripts/reports/render_ieee_preview.py
 ```
