@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Streamlit is needed only for the optional demo (CLAUDE.md: optional extra).
+# Streamlit is needed only for the optional demo (PROJECT_RULES.md: optional extra).
 demo = ["streamlit>=1.30"]
 dev = ["pytest>=7.4"]
 

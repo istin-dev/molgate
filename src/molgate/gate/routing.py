@@ -142,7 +142,7 @@ def assert_predictions_unchanged(
         raise AssertionError(
             f"The stored prediction changed{where}. Retrieved evidence and "
             f"generated text must never modify prediction, "
-            f"calibrated_probability or reliability (CLAUDE.md hard rule 4).\n"
+            f"calibrated_probability or reliability (PROJECT_RULES.md hard rule 4).\n"
             f"  before: {fp_before}\n  after:  {fp_after}"
         )
 

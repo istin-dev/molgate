@@ -480,7 +480,7 @@ def test_config_is_accepted_before_and_after_the_subcommand(argv):
     """Regression: the documented form puts --config AFTER the subcommand.
 
     An earlier version defined --config only on the top-level parser, so
-    `cli prepare-data --config x.yaml` -- exactly the form in CLAUDE.md and the
+    `cli prepare-data --config x.yaml` -- exactly the form in PROJECT_RULES.md and the
     README -- failed with "unrecognized arguments". A second version shared the
     argument with a real default, so the subparser re-applied that default and
     clobbered a value given BEFORE the subcommand.

@@ -136,7 +136,7 @@ class RunRecord:
 
     # -- metrics ----------------------------------------------------------
     def base_metrics(self) -> dict[str, Any]:
-        """The fields every metrics.json must carry (CLAUDE.md run records)."""
+        """The fields every metrics.json must carry (PROJECT_RULES.md run records)."""
         return {
             "data_source": self.data_source,
             "fixture_warning": fixture_banner(self.data_source) or None,

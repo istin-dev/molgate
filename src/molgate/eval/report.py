@@ -3,7 +3,7 @@
 Every report carries `data_source`, and a fixture run prints
 "FIXTURE, not Tox21 results" at the top and bottom (hard rule 1).
 
-Output is always divided into the labelled sections required by CLAUDE.md:
+Output is always divided into the labelled sections required by PROJECT_RULES.md:
 MODEL OUTPUT, ROUTE, RETRIEVED STRUCTURAL EVIDENCE, RETRIEVED LITERATURE,
 GENERATED SUMMARY (optional). The labels exist so a reader can always tell
 model output from retrieved context from generated text.

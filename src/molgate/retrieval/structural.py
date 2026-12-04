@@ -134,7 +134,7 @@ class StructuralIndex:
                     f"The structural index may contain {expect_split} molecules "
                     f"only, but the frame also contains {sorted(disallowed)}. "
                     f"This would leak held-out data into retrieval "
-                    f"(CLAUDE.md hard rule 2)."
+                    f"(PROJECT_RULES.md hard rule 2)."
                 )
         return cls(frame, endpoint, spec, include_chirality=include_chirality)
 

@@ -1,4 +1,4 @@
-# CLAUDE.md
+# Project rules
 
 ## Project
 Confidence-aware retrieval-augmented molecular property prediction with graph neural networks (final-year research prototype, Python).

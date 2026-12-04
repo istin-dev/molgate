@@ -3,7 +3,7 @@
 Every function here takes an explicit `mask` marking OBSERVED labels and
 ignores everything else (hard rule 3). A metric that cannot be computed is
 returned as an `unavailable` dict with a reason -- never as 0.0, never omitted
-(CLAUDE.md run records).
+(PROJECT_RULES.md run records).
 
 Counts of excluded (missing) entries are returned alongside every metric so
 nothing is dropped silently.

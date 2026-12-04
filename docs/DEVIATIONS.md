@@ -1,6 +1,6 @@
 # Deviations and inferred design decisions
 
-Per CLAUDE.md, `docs/paper.tex` is the source of truth. Anything the code does
+Per PROJECT_RULES.md, `docs/paper.tex` is the source of truth. Anything the code does
 differently, and anything the code had to decide because the design did not
 say, is recorded here.
 
@@ -9,7 +9,7 @@ say, is recorded here.
 **Status:** open, needs author action.
 
 The author's `docs/paper.tex` was not present in the repository. The current
-`docs/paper.tex` was written from `CLAUDE.md` and the phase prompts as a
+`docs/paper.tex` was written from `PROJECT_RULES.md` and the phase prompts as a
 specification so the code had a single source of truth. It contains no results.
 
 Every entry below marked **inferred** is a decision taken in that reconstruction

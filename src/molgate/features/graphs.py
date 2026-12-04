@@ -151,7 +151,7 @@ def frame_to_dataset(
     """Build a PyG dataset from a processed dataset frame.
 
     Molecules that fail featurization are COUNTED and reported, never dropped
-    silently (CLAUDE.md conventions).
+    silently (PROJECT_RULES.md conventions).
     """
     from ..data.loading import label_matrix
 

@@ -2,7 +2,7 @@
 
 Two outputs are needed:
   * dense numpy arrays, for scikit-learn and XGBoost;
-  * RDKit bit vectors, for `BulkTanimotoSimilarity` (CLAUDE.md stack default --
+  * RDKit bit vectors, for `BulkTanimotoSimilarity` (PROJECT_RULES.md stack default --
     no vector database is needed at Tox21 scale).
 
 Supported kinds: ecfp (Morgan, radius/bits configurable), ecfp4, fcfp4,

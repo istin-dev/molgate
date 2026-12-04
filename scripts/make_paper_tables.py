@@ -1,6 +1,6 @@
 """metrics.json -> LaTeX tables.
 
-REFUSES any run whose `data_source` is `fixture` (CLAUDE.md hard rule 1).
+REFUSES any run whose `data_source` is `fixture` (PROJECT_RULES.md hard rule 1).
 A fixture number must never reach the paper, so the refusal is the point of
 this script as much as the formatting is.
 

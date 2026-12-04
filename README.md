@@ -331,18 +331,14 @@ outputs/        gitignored: runs/<run_id>/, state/, checkpoints/
 | `docs/ieee_paper.tex` | IEEEtran conference manuscript. Compile with `pdflatex` twice, or open in Overleaf. **Contains no results**; its Table II is a reporting template whose every cell reads "not run". |
 | `docs/DEVIATIONS.md` | D-00 … D-13: every point where the code departs from the specification, and why. |
 | `docs/audit_rubric.md` | The blinded two-reviewer rubric for the human audit. |
-| `docs/reports/build-report.pdf` | Build and verification report: commands run, what passed, open decisions. |
-| `docs/reports/developer-handbook.pdf` | Code map, the hard-rule → enforcement → test table, and ten ready-to-use prompts for continuing the work. |
 | `docs/reports/ieee-paper-preview.pdf` | Two-column preview rendered from `docs/ieee_paper.tex`. Convenience only — the `.tex` is the submission artifact. |
 
-### Regenerating the PDFs
+### Regenerating the manuscript preview
 
-The generators need two extra packages that are **not** project dependencies,
-because nothing in `src/molgate/` imports them:
+The renderer needs two packages that are **not** project dependencies, because
+nothing in `src/molgate/` imports them:
 
 ```bash
 pip install reportlab pypdf
-python scripts/reports/make_report.py
-python scripts/reports/make_handbook.py
 python scripts/reports/render_ieee_preview.py
 ```
